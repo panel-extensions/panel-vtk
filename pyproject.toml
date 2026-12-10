@@ -52,6 +52,9 @@ dependencies = [
     "panel >=1.6.2",
 ]
 
+[project.entry-points."panel.extensions"]
+vtk = "panel_vtk"
+
 [project.urls]
 Homepage = "https://github.com/panel-extensions/panel-vtk"
 Source = "https://github.com/panel-extensions/panel-vtk"
