@@ -64,12 +64,13 @@ pandas = "*"
 test = "pytest"
 test-coverage = "pytest --cov=panel_vtk --cov-report=xml --cov-report=term-missing"
 
-[feature.test-ui]
-channels = ["microsoft"]
-
 [feature.test-ui.dependencies]
-playwright = { version = "*", channel = "microsoft" }
-pytest-playwright = { version = "*", channel = "microsoft" }
+playwright = ">=1.61.0"
+playwright-python = ">=1.61.0"
+pytest-playwright = "*"
+
+[feature.test-ui.activation.env]
+PLAYWRIGHT_BROWSERS_PATH = ".pixi/playwright-browsers"
 
 [feature.test-ui.tasks]
 _install = "pip install --no-deps --no-build-isolation --disable-pip-version-check -e ."
