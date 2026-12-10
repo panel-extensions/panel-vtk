@@ -1,0 +1,2 @@
+recursive-include src/panel_vtk/models *.js
+recursive-include src/panel_vtk/dist *.js
