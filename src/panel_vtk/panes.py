@@ -446,6 +446,9 @@ class BaseVTKRenderWindow(AbstractVTK):
         ren_win.OffScreenRenderingOn() # to not pop a vtk windows
         ren_win.Modified()
         ren_win.Render()
+        # Server callbacks may run on a different thread than the previous
+        # render, and an OpenGL context can only be current on one thread.
+        ren_win.ReleaseCurrent()
         scene = rws.serializeInstance(None, ren_win, context.getReferenceId(ren_win), context, 0)
         scene['properties']['numberOfLayers'] = 2 #On js side the second layer is for the orientation widget
         arrays = {
