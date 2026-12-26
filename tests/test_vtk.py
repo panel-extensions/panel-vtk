@@ -303,6 +303,24 @@ def test_vtk_pane_from_renwin(document, comm):
     assert pane._models == {}
 
 @vtk_available
+def test_vtk_synchronize_modified_points(document, comm):
+    pane = VTK(make_render_window())
+    model = pane.get_root(document, comm=comm)
+    points = pane.actors[0].GetMapper().GetInput().GetPoints()
+    before = bytes(memoryview(points.GetData()))
+    assert before in model.data._arrays.values()
+    n_arrays = len(model.data._arrays)
+
+    points.SetPoint(0, 3, 4, 5)
+    points.Modified()
+    pane.synchronize()
+
+    assert bytes(memoryview(points.GetData())) in model.data._arrays.values()
+    assert before not in model.data._arrays.values()
+    assert len(model.data._arrays) == n_arrays
+
+
+@vtk_available
 def test_vtk_serialize_on_instantiation(document, comm, tmp_path):
     renWin = make_render_window()
     pane = VTK(renWin, serialize_on_instantiation=True)
