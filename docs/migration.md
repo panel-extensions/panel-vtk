@@ -1,6 +1,6 @@
 # Migrating from Panel
 
-Panel used to include the `VTK` and `VTKVolume` panes. They now live in `panel-vtk`, with the same parameters and behavior.
+To use the standalone VTK panes, install `panel-vtk` with Python 3.12+ and Panel 1.11+.
 
 ## Imports
 
@@ -12,11 +12,15 @@ from panel_vtk import VTK, VTKVolume
 
 The specific pane classes are also available: `VTKRenderWindowSynchronized`, `VTKRenderWindow`, `VTKJS` and `VTKVolume`. `VTK` picks the right one for the object it is given, as before.
 
-Panel versions without built-in VTK support keep `pn.pane.VTK` and `pn.pane.VTKVolume` as deprecated aliases that resolve to `panel_vtk` when it is installed.
+If your Panel version already includes VTK, import from `panel_vtk` to select the standalone implementation.
 
 ## Extension
 
-`pn.extension("vtk")` is not required anymore. vtk.js is bundled with the panes and loaded the first time one is rendered. Declaring the extension still works and imports `panel_vtk`.
+Direct imports load vtk.js on demand, so `pn.extension()` is enough in a notebook. The package also registers `vtk` as a `panel.extensions` entry point for versions of Panel that discover extensions by name.
+
+## Scene paths and URLs
+
+The browser fetches remote `.vtkjs` scenes. Python reads local files and streams, and `export_vtkjs()` downloads remote scenes in Python. Use trusted sources. Panel 1.12 excludes `VTKJS.object` from URL synchronization because it can name a local file.
 
 ## JavaScript callbacks
 

@@ -6,6 +6,7 @@ import time
 import typing as t
 import zipfile
 
+import numpy as np
 import vtk
 from packaging.version import Version
 from vtk.vtkCommonCore import vtkTypeInt32Array, vtkTypeUInt32Array
@@ -39,15 +40,7 @@ else:
         return cell_array and cell_array.GetData().GetNumberOfTuples() > 0
 
 
-def iteritems(d, **kwargs):
-    return iter(d.items(**kwargs))
-
-buffer = memoryview
-base64Encode = lambda x: base64.b64encode(x).decode('utf-8')
-
-# -----------------------------------------------------------------------------
-# Array helpers
-# -----------------------------------------------------------------------------
+SERIALIZERS: dict = {}
 
 arrayTypesMapping = [
     ' ',  # VTK_VOID                0
@@ -85,7 +78,7 @@ javascriptMapping = {
 
 
 def hashDataArray(dataArray):
-    return hashlib.md5(buffer(dataArray)).hexdigest()
+    return hashlib.md5(memoryview(dataArray)).hexdigest()
 
 
 def getJSArrayType(dataArray):
@@ -108,7 +101,7 @@ def dataTableToList(dataTable):
     nbComponents = dataTable.GetNumberOfComponents()
     nbytes = elementSize * nbValues
     if dataType != ' ':
-        with io.BytesIO(buffer(dataTable)) as stream:
+        with io.BytesIO(memoryview(dataTable)) as stream:
             data = list(struct.unpack(dataType*nbValues ,stream.read(nbytes)))
         return [data[idx*nbComponents:(idx+1)*nbComponents]
                     for idx in range(nbValues//nbComponents)]
@@ -158,21 +151,14 @@ def getScalars(mapper, dataset):
 
 
 def retrieveArrayName(mapper_instance, scalar_mode):
-    colorArrayName = None
-    try:
-        ds = [deps for deps in mapper_instance['dependencies'] if deps['id'].endswith('dataset')][0]
-        location = "pointData" if scalar_mode in (1, 3) else "cellData"
-        for arrayMeta in ds['properties']['fields']:
-            if arrayMeta["location"] == location and arrayMeta.get("registration", None) == "setScalars":
-                colorArrayName = arrayMeta["name"]
-    except Exception:
-        pass
-    return colorArrayName
-
-
-def linspace(start, stop, num):
-    delta = (stop - start)/(num-1)
-    return [start + i*delta for i in range(num)]
+    location = "pointData" if scalar_mode in (1, 3) else "cellData"
+    for dependency in mapper_instance['dependencies']:
+        if dependency['id'].endswith('dataset'):
+            for field in reversed(dependency['properties'].get('fields', [])):
+                if field['location'] == location and field.get('registration') == 'setScalars':
+                    return field['name']
+            break
+    return None
 
 # -----------------------------------------------------------------------------
 # Convenience class for caching data arrays, storing computed sha sums, keeping
@@ -225,11 +211,6 @@ class SynchronizationContext:
     def getCachedDataArray(self, pMd5, binary=False, compression=False):
         cacheObj = self.dataArrayCache[pMd5]
         array = cacheObj['array']
-        cacheTime = cacheObj['mTime']
-
-        if cacheTime != array.GetMTime():
-            if context.debugAll:
-                print(' ***** ERROR: you asked for an old cache key! ***** ')
 
         if array.GetDataType() in (12, 16, 17):
             arraySize = array.GetNumberOfTuples() * array.GetNumberOfComponents()
@@ -243,16 +224,15 @@ class SynchronizationContext:
             for i in range(arraySize):
                 newArray.SetValue(i, -1 if array.GetValue(i)
                                   < 0 else array.GetValue(i))
-            pBuffer = buffer(newArray)
+            pBuffer = memoryview(newArray)
         else:
-            pBuffer = buffer(array)
+            pBuffer = memoryview(array)
 
         if binary:
-            # Convert the vtkUnsignedCharArray into a bytes object, required by
-            # Autobahn websockets
             return pBuffer.tobytes() if not compression else zipCompression(pMd5, pBuffer.tobytes())
 
-        return base64Encode(pBuffer if not compression else zipCompression(pMd5, pBuffer.tobytes()))
+        data = zipCompression(pMd5, pBuffer.tobytes()) if compression else pBuffer
+        return base64.b64encode(data).decode('ascii')
 
     def checkForArraysToRelease(self, timeWindow=20):
         cutOffTime = time.time() - timeWindow
@@ -260,9 +240,8 @@ class SynchronizationContext:
         for sha in self.dataArrayCache:
             record = self.dataArrayCache[sha]
             array = record['array']
-            count = array.GetReferenceCount()
-
-            if count == 1 and record['ts'] < cutOffTime:
+            # An in-place edit invalidates the old hash even if the actor still owns the array.
+            if array.GetMTime() != record['mTime'] or (array.GetReferenceCount() == 1 and record['ts'] < cutOffTime):
                 shasToDelete.append(sha)
 
         for sha in shasToDelete:
@@ -290,19 +269,8 @@ class SynchronizationContext:
         return calls
 
 # -----------------------------------------------------------------------------
-# Global variables
-# -----------------------------------------------------------------------------
-
-SERIALIZERS: dict = {}
-context = None
-
-# -----------------------------------------------------------------------------
-# Global API
-# -----------------------------------------------------------------------------
-
 
 def registerInstanceSerializer(name, method):
-    global SERIALIZERS
     SERIALIZERS[name] = method
 
 # -----------------------------------------------------------------------------
@@ -310,8 +278,7 @@ def registerInstanceSerializer(name, method):
 
 def serializeInstance(parent, instance, instanceId, context, depth):
     instanceType = instance.GetClassName()
-    serializer = SERIALIZERS[
-        instanceType] if instanceType in SERIALIZERS else None
+    serializer = SERIALIZERS.get(instanceType)
 
     if serializer:
         return serializer(parent, instance, instanceId, context, depth)
@@ -350,7 +317,7 @@ def initializeSerializers():
         'vtkOpenGLGlyph3DMapper', glyph3DMapperSerializer)
 
     # LookupTables/TransferFunctions
-    registerInstanceSerializer('vtkLookupTable', lookupTableSerializer2)
+    registerInstanceSerializer('vtkLookupTable', lookupTableSerializer)
     registerInstanceSerializer(
         'vtkPVDiscretizableColorTransferFunction', colorTransferFunctionSerializer)
     registerInstanceSerializer(
@@ -426,7 +393,7 @@ def getReferenceId(ref):
     if ref:
         try:
             return ref.__this__[1:17]
-        except Exception:
+        except AttributeError:
             idStr = str(ref)[-12:-1]
             print(f'====> fallback ID {idStr} for {ref}')
             return idStr
@@ -883,62 +850,13 @@ def imageSliceMapperSerializer(parent, mapper, mapperId, context, depth):
 # -----------------------------------------------------------------------------
 
 
-def lookupTableSerializer(parent, lookupTable, lookupTableId, context, depth):
-    # No children in this case, so no additions to bindings and return empty list
-    # But we do need to add instance
-    arrays = []
-    lookupTableRange = lookupTable.GetRange()
-
-    lookupTableHueRange = [0.5, 0]
-    if hasattr(lookupTable, 'GetHueRange'):
-        try:
-            lookupTable.GetHueRange(lookupTableHueRange)
-        except Exception:
-            pass
-
-    lutSatRange = lookupTable.GetSaturationRange()
-    # lutAlphaRange = lookupTable.GetAlphaRange()
-    if lookupTable.GetTable():
-        arrayMeta = getArrayDescription(lookupTable.GetTable(), context)
-        if arrayMeta:
-            arrayMeta['registration'] = 'setTable'
-            arrays.append(arrayMeta)
-
-    return {
-        'parent': context.getReferenceId(parent),
-        'id': lookupTableId,
-        'type': lookupTable.GetClassName(),
-        'properties': {
-            'numberOfColors': lookupTable.GetNumberOfColors(),
-            'valueRange': lookupTableRange,
-            'range': lookupTableRange,
-            'hueRange': lookupTableHueRange,
-            # 'alphaRange': lutAlphaRange,  # Causes weird rendering artifacts on client
-            'saturationRange': lutSatRange,
-            'nanColor': lookupTable.GetNanColor(),
-            'belowRangeColor': lookupTable.GetBelowRangeColor(),
-            'aboveRangeColor': lookupTable.GetAboveRangeColor(),
-            'useAboveRangeColor': True if lookupTable.GetUseAboveRangeColor() else False,
-            'useBelowRangeColor': True if lookupTable.GetUseBelowRangeColor() else False,
-            'alpha': lookupTable.GetAlpha(),
-            'vectorSize': lookupTable.GetVectorSize(),
-            'vectorComponent': lookupTable.GetVectorComponent(),
-            'vectorMode': lookupTable.GetVectorMode(),
-            'indexedLookup': lookupTable.GetIndexedLookup(),
-        },
-        'arrays': arrays,
-    }
-
-# -----------------------------------------------------------------------------
-
-
 def lookupTableToColorTransferFunction(lookupTable):
     dataTable = lookupTable.GetTable()
     table = dataTableToList(dataTable)
     if table:
         ctf = vtkColorTransferFunction()
         tableRange = lookupTable.GetTableRange()
-        points = linspace(*tableRange, num=len(table))
+        points = np.linspace(*tableRange, num=len(table))
         for x, rgba in zip(points, table):
             ctf.AddRGBPoint(x, *[x/255 for x in rgba[:3]])
         ctf.SetAboveRangeColor(lookupTable.GetAboveRangeColor()[:3])
@@ -951,7 +869,7 @@ def lookupTableToColorTransferFunction(lookupTable):
 # -----------------------------------------------------------------------------
 
 
-def lookupTableSerializer2(parent, lookupTable, lookupTableId, context, depth):
+def lookupTableSerializer(parent, lookupTable, lookupTableId, context, depth):
     ctf = lookupTableToColorTransferFunction(lookupTable)
     if ctf:
         return colorTransferFunctionSerializer(parent, ctf, lookupTableId, context, depth)

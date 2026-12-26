@@ -21,6 +21,7 @@ except Exception:
     pv = None  # type: ignore
 
 from bokeh.models import ColorBar, LinearColorMapper
+from panel.io import location
 from panel.layout import Row
 from panel.models import ReactiveESM
 from panel.pane import PaneBase
@@ -127,6 +128,14 @@ def make_image_data():
             for x in range(dims[0]):
                 image_data.SetScalarComponentFromDouble(x, y, z, 0, np.random.rand())
     return image_data
+
+
+@pytest.mark.skipif(not hasattr(location, "_unsyncable_params"), reason="Requires Panel's URL sync restrictions")
+@pytest.mark.parametrize("factory", [VTKJS, VTK])
+def test_vtkjs_object_cannot_sync_with_url(factory):
+    pane = factory("https://example.com/scene.vtkjs")
+    with pytest.raises(ValueError, match="Cannot sync.*'object'"):
+        location.Location().sync(pane, ["object"])
 
 
 def test_get_vtkjs_pane_type_from_url():
@@ -292,6 +301,24 @@ def test_vtk_pane_from_renwin(document, comm):
     pane._cleanup(model)
     assert pane._context is None
     assert pane._models == {}
+
+@vtk_available
+def test_vtk_synchronize_modified_points(document, comm):
+    pane = VTK(make_render_window())
+    model = pane.get_root(document, comm=comm)
+    points = pane.actors[0].GetMapper().GetInput().GetPoints()
+    before = bytes(memoryview(points.GetData()))
+    assert before in model.data._arrays.values()
+    n_arrays = len(model.data._arrays)
+
+    points.SetPoint(0, 3, 4, 5)
+    points.Modified()
+    pane.synchronize()
+
+    assert bytes(memoryview(points.GetData())) in model.data._arrays.values()
+    assert before not in model.data._arrays.values()
+    assert len(model.data._arrays) == n_arrays
+
 
 @vtk_available
 def test_vtk_serialize_on_instantiation(document, comm, tmp_path):

@@ -23,10 +23,7 @@ class VTKVolumeView extends VTKBaseView {
     const {model} = this
     const render = () => this._vtk_renwin?.getRenderWindow().render()
 
-    model.on("_volume_data", () => {
-      this._vtk_image_data = null
-      this.rebuild()
-    })
+    model.on("_volume_data", () => this.rebuild())
     model.on("colormap", () => {
       const selector = this.colormap_selector
       if (selector && selector.value !== model.colormap) {
@@ -136,9 +133,13 @@ class VTKVolumeView extends VTKBaseView {
 
   teardown() {
     if (this._controllerWidget != null) {
+      this._controllerWidget.getWidget().unbindMouseListeners()
+      this._controllerWidget.setContainer(null)
       this._controllerWidget.delete()
       this._controllerWidget = null
     }
+    this._lookup_subscription?.unsubscribe()
+    this._vtk_image_data = null
     super.teardown()
   }
 
@@ -320,7 +321,7 @@ class VTKVolumeView extends VTKBaseView {
       const preset = vtkColorMaps.getPresetByName(this.model.colormap)
       lookupTable.applyColorMap(preset)
     }
-    lookupTable.onModified(() => {
+    this._lookup_subscription = lookupTable.onModified(() => {
       this.model.mapper = vtkLutToMapper(lookupTable)
     })
     const piecewiseFunction = vtkPiecewiseFunction.newInstance()
@@ -334,18 +335,10 @@ class VTKVolumeView extends VTKBaseView {
     property.setScalarOpacity(0, piecewiseFunction)
     property.setInterpolationTypeToFastLinear()
 
-    // For better looking volume rendering
-    // - distance in world coordinates a scalar opacity of 1.0
     property.setScalarOpacityUnitDistance(
       0,
       vtkBoundingBox.getDiagonalLength(source.getBounds()) / Math.max(...source.getDimensions()),
     )
-    // - control how we emphasize surface boundaries
-    //  => max should be around the average gradient magnitude for the
-    //     volume or maybe average plus one std dev of the gradient magnitude
-    //     (adjusted for spacing, this is a world coordinate gradient, not a
-    //     pixel gradient)
-    //  => max hack: (dataRange[1] - dataRange[0]) * 0.05
     property.setGradientOpacityMinimumValue(0, 0)
     property.setGradientOpacityMaximumValue(0, (dataRange[1] - dataRange[0]) * 0.05)
     property.setShade(this.model.shadow)

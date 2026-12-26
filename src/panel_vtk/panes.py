@@ -4,9 +4,7 @@ Panes that render VTK render windows, vtk.js scenes and volumes with vtk.js.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
-import os
 import sys
 import typing as t
 import zipfile
@@ -17,17 +15,16 @@ from urllib.request import urlopen
 
 import numpy as np
 import param
-from bokeh.models import LinearColorMapper
+from bokeh.models import ColorBar, FixedTicker, LinearColorMapper, Plot
 from bokeh.util.serialization import make_globally_unique_id
-from panel.config import config
 from panel.custom import JSComponent
-from panel.io.state import state
 from panel.pane.base import Pane
 from panel.pane.plot import Bokeh
 from panel.param import ParamMethod
-from panel.util import classproperty, isfile
+from panel.util import isfile
 
 from .__version import __version__
+from ._bundle import Assets, BundledComponent
 from .enums import PRESET_CMAPS
 
 if t.TYPE_CHECKING:
@@ -42,8 +39,9 @@ VTK_JS_VERSION = "30.1.0"
 BASE_PATH = Path(__file__).parent
 DIST_PATH = BASE_PATH / "dist"
 MODELS_PATH = BASE_PATH / "models"
+ASSETS = Assets("panel-vtk", DIST_PATH, __version__)
 
-base64encode = lambda x: base64.b64encode(x).decode('utf-8')
+_SLICE_PARAMS = ('slice_i', 'slice_j', 'slice_k')
 
 _STRETCH_WIDTH = ('stretch_width', 'stretch_both', 'scale_width', 'scale_both')
 _STRETCH_HEIGHT = ('stretch_height', 'stretch_both', 'scale_height', 'scale_both')
@@ -72,48 +70,55 @@ def _serialize_color_mapper(cmapper: t.Any) -> dict[str, t.Any]:
     }
 
 
-class AbstractVTK(JSComponent, Pane):
+def _vtkjs_source(obj: t.Any) -> tuple[str | None, str | None]:
     """
-    Baseclass for the panes rendering a vtk.js scene.
+    Classifies a string as a local path or an http(s) URL pointing to
+    a .vtkjs file, returning a (path, url) tuple (at most one is set).
+
+    The extension is checked on the parsed path so that query strings
+    and fragments cannot be used to satisfy it. Strings that look like
+    URLs with any other scheme raise a ValueError.
     """
+    if not isinstance(obj, str):
+        return None, None
+    # Existing files take precedence, which also covers Windows paths
+    # such as C:/x/a.vtkjs that urlparse reads as having scheme 'c'.
+    if '://' not in obj or isfile(obj):
+        return (obj, None) if obj.endswith('.vtkjs') else (None, None)
+    parsed = urlparse(obj)
+    if parsed.scheme.lower() not in ('http', 'https'):
+        raise ValueError(
+            f'VTKJS only supports http and https URLs or local file paths, '
+            f'got URL with scheme {parsed.scheme!r}.'
+        )
+    if parsed.path.endswith('.vtkjs'):
+        return None, obj
+    return None, None
+
+
+class AbstractVTK(BundledComponent, JSComponent, Pane):
+    """Shared parameters and bundle for the vtk.js views."""
 
     axes = param.Dict(default={}, nested_refs=True, doc="""
-        Parameters of the axes to construct in the 3d view.
-
-        Must contain at least ``xticker``, ``yticker`` and ``zticker``.
-
-        A ``ticker`` is a dictionary which contains:
-          - ``ticks`` (array of numbers) - required.
-              Positions in the scene coordinates of the corresponding
-              axis' ticks.
-          - ``labels`` (array of strings) - optional.
-              Label displayed respectively to the `ticks` positions.
-              If `labels` are not defined they are inferred from the
-              `ticks` array.
-          - ``digits``: number of decimal digits when `ticks` are converted to `labels`.
-          - ``fontsize``: size in pts of the ticks labels.
-          - ``show_grid``: boolean.
-                If true (default) the axes grid is visible.
-          - ``grid_opacity``: float between 0-1.
-                Defines the grid opacity.
-          - ``axes_opacity``: float between 0-1.
-                Defines the axes lines opacity.
-    """)
+        Axes in scene coordinates. Specify an `origin` and an `xticker`,
+        `yticker` and `zticker` dict, each with a `ticks` array and optional
+        `labels`. Set `digits` for generated labels, `fontsize` in pixels,
+        `show_grid`, `grid_opacity` and `axes_opacity` on the axes dict.""")
 
     camera = param.Dict(nested_refs=True, doc="""
-      State of the rendered VTK camera.""")
+        Camera state, updated when the user finishes interacting with the scene.""")
 
     color_mappers: list[t.Any] = param.List(nested_refs=True, doc="""
-      Color mapper of the actor in the scene""")  # type: ignore[assignment]
-
-    orientation_widget = param.Boolean(default=False, doc="""
-      Activate/Deactivate the orientation widget display.""")
+        Color mappers used to draw the scene's colorbars.""")  # type: ignore[assignment]
 
     interactive_orientation_widget = param.Boolean(default=True, constant=True, doc="""
-        If True the orientation widget is clickable and allows to rotate
-        the scene in one of the orthographic projections.""")
+        Allow clicks on the orientation widget to align the camera with an axis.""")
 
-    _bundle = DIST_PATH / "panel-vtk.bundle.js"
+    orientation_widget = param.Boolean(default=False, doc="""
+        Show the orientation widget in the lower right corner.""")
+
+    _assets = ASSETS
+    _bundle = ASSETS.bundle
 
     _esm_shared = {"vtk_base": MODELS_PATH / "vtk_base.js"}
 
@@ -129,28 +134,6 @@ class AbstractVTK(JSComponent, Pane):
 
     __abstract = True
 
-    @classmethod
-    def _esm_path(cls, compiled: bool | t.Literal['compiling'] = True) -> os.PathLike | None:
-        # The sources import shared modules and vtk.js subpaths, which only
-        # resolve once bundled, so the compiled bundle is always used.
-        return super()._esm_path(compiled or True)
-
-    @classmethod
-    def _render_esm(cls, compiled: bool | t.Literal['compiling'] = True, server: bool = False):
-        esm_path = cls._esm_path(compiled=compiled)
-        if compiled != 'compiling' and server:
-            esm = ('' if state.rel_path else './') + cls._component_resource_path(esm_path, compiled)
-            if config.autoreload:
-                esm_hash = hashlib.sha256(str(esm_path.stat().st_mtime).encode('utf-8')).hexdigest()
-            else:
-                esm_hash = hashlib.md5(__version__.encode('utf-8')).hexdigest()
-            return f'{esm}?{esm_hash}'
-        return esm_path.read_text(encoding='utf-8')
-
-    @classproperty
-    def _bundle_path(cls) -> os.PathLike | None:
-        return cls._bundle
-
     @property
     def _synced_params(self) -> list[str]:
         # Private parameters carry the serialized scene to the frontend, so
@@ -161,7 +144,7 @@ class AbstractVTK(JSComponent, Pane):
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
         for cls in type(self).__mro__:
-            if cls.__module__.startswith('panel_vtk.') and issubclass(cls, AbstractVTK):
+            if cls.__module__ == __name__ and issubclass(cls, AbstractVTK):
                 props['class_name'] = cls.__name__
                 break
         sizing_mode = props.get('sizing_mode') or self.sizing_mode
@@ -182,17 +165,9 @@ class AbstractVTK(JSComponent, Pane):
     def _update_pane(self, *events) -> None:
         self._update()
 
-    def _update(self, ref: str | None = None, model: Model | None = None) -> None:
-        """
-        Recomputes the state derived from the object, which is synced to
-        every rendered view.
-        """
-
 
 class SyncHelpers:
-    """
-    Class containing helpers functions to update vtkRenderingWindow
-    """
+    """Manage actors and the camera on a synchronized render window."""
 
     def make_ren_win(self):
         import vtk
@@ -206,20 +181,12 @@ class SyncHelpers:
         self.synchronize()
 
     def add_actors(self, actors):
-        """
-        Add a list of `actors` to the VTK renderer
-        if `reset_camera` is True, the current camera and it's clipping
-        will be reset.
-        """
+        """Add actors to the renderer. Call synchronize() to update the view."""
         for actor in actors:
             self.get_renderer().AddActor(actor)
 
     def remove_actors(self, actors):
-        """
-        Add a list of `actors` to the VTK renderer
-        if `reset_camera` is True, the current camera and it's clipping
-        will be reset.
-        """
+        """Remove actors from the renderer. Call synchronize() to update the view."""
         for actor in actors:
             self.get_renderer().RemoveActor(actor)
 
@@ -240,15 +207,11 @@ class SyncHelpers:
 
     @abstractmethod
     def synchronize(self):
-        """
-        function to synchronize the renderer with the view
-        """
+        """Send the current render window state to the browser."""
 
     @abstractmethod
     def reset_camera(self):
-        """
-        Reset the camera
-        """
+        """Fit the camera to the visible actors."""
 
 
 class VTK:
@@ -298,35 +261,17 @@ class VTK:
 class BaseVTKRenderWindow(AbstractVTK):
 
     enable_keybindings = param.Boolean(default=False, doc="""
-        Activate/Deactivate keys binding.
-
-        Warning: These keys bind may not work as expected in a notebook
-        context if they interact with already binded keys
-    """)
-
-    serialize_on_instantiation = param.Boolean(default=False, constant=True, doc="""
-         defines when the serialization of the vtkRenderWindow scene occurs.
-         If set to True the scene object is serialized when the pane is created
-         else (default) when the panel is displayed to the screen.
-
-         This parameter is constant, once set it can't be modified.
-
-         Warning: when the serialization occurs at instantiation, the vtkRenderWindow and
-         the view are not fully synchronized. The view displays the state of the scene
-         captured when the panel was created, if elements where added or removed between the
-         instantiation and the display these changes will not be reflected.
-         Moreover when the pane object is updated (replaced or call to param.trigger('object')),
-         all the scene is rebuilt from scratch.
-    """)
+        Enable vtk.js keyboard shortcuts while the pointer is over the pane.
+        Notebook shortcuts may take precedence.""")
 
     serialize_all_data_arrays = param.Boolean(default=False, constant=True, doc="""
-        If true, enable the serialization of all data arrays of vtkDataSets (point data, cell data and field data).
-        By default the value is False and only active scalars of each dataset are serialized and transfer to the
-        javascript side.
+        Include all point, cell and field data arrays instead of just those
+        required to render the scene. This increases the transfer size but
+        makes the other arrays available to JavaScript callbacks.""")
 
-        Enabling this option will increase memory and network transfer volume but results in more reactive visualizations
-        by using some custom javascript functions.
-    """)
+    serialize_on_instantiation = param.Boolean(default=False, constant=True, doc="""
+        Capture a snapshot when VTK constructs the pane. Otherwise the pane
+        serializes the scene on display and supports synchronize().""")
 
     _annotations = param.List(default=[], doc="Corner annotations in the scene.")
 
@@ -370,8 +315,8 @@ class BaseVTKRenderWindow(AbstractVTK):
     def _vtklut2bkcmap(self, lut, name):
         table = lut.GetTable()
         low, high = lut.GetTableRange()
-        rgba_arr =  np.frombuffer(memoryview(table),  dtype=np.uint8).reshape((-1, 4))
-        palette = [self._rgb2hex(*rgb) for rgb in rgba_arr[:,:3]]
+        rgba = np.frombuffer(memoryview(table), dtype=np.uint8).reshape((-1, 4))
+        palette = [f"#{r:02x}{g:02x}{b:02x}" for r, g, b in rgba[:, :3]]
         return LinearColorMapper(low=low, high=high, name=name, palette=palette)
 
     def get_color_mappers(self, infer=False):
@@ -397,7 +342,6 @@ class BaseVTKRenderWindow(AbstractVTK):
     def _construct_colorbars(self, color_mappers=None):
         if not color_mappers:
             color_mappers = self.color_mappers
-        from bokeh.models import ColorBar, FixedTicker, Plot
         cbs = []
         for color_mapper in color_mappers:
             ticks = np.linspace(color_mapper.low, color_mapper.high, 5)
@@ -409,7 +353,8 @@ class BaseVTKRenderWindow(AbstractVTK):
             ))
         plot = Plot(toolbar_location=None, frame_height=0, sizing_mode='stretch_width',
                     outline_line_width=0)
-        [plot.add_layout(cb, 'below') for cb in cbs]
+        for cb in cbs:
+            plot.add_layout(cb, 'below')
         return plot
 
     def construct_colorbars(self, infer=True):
@@ -425,7 +370,7 @@ class BaseVTKRenderWindow(AbstractVTK):
             filename += '.synch'
         from . import synchronizable_serializer as rws
         context = rws.SynchronizationContext(serialize_all_data_arrays=all_data_arrays, debug=self._debug_serializer)
-        scene, arrays, annotations = self._serialize_ren_win(self.object, context, binary=True, compression=False)
+        scene, arrays, annotations = self._serialize_ren_win(self.object, context)
 
         with zipfile.ZipFile(filename, mode='w') as zf:
             zf.writestr('index.json', json.dumps(scene))
@@ -439,21 +384,20 @@ class BaseVTKRenderWindow(AbstractVTK):
         if self.color_mappers != color_mappers:
             self.color_mappers = color_mappers
 
-    def _serialize_ren_win(self, ren_win, context, binary=False, compression=True, exclude_arrays=None):
+    def _serialize_ren_win(self, ren_win, context):
         from . import synchronizable_serializer as rws
-        if exclude_arrays is None:
-            exclude_arrays = []
-        ren_win.OffScreenRenderingOn() # to not pop a vtk windows
+        ren_win.OffScreenRenderingOn()
         ren_win.Modified()
         ren_win.Render()
         # Server callbacks may run on a different thread than the previous
         # render, and an OpenGL context can only be current on one thread.
         ren_win.ReleaseCurrent()
         scene = rws.serializeInstance(None, ren_win, context.getReferenceId(ren_win), context, 0)
-        scene['properties']['numberOfLayers'] = 2 #On js side the second layer is for the orientation widget
+        scene['properties']['numberOfLayers'] = 2  # The orientation widget uses the second layer.
+        context.checkForArraysToRelease()
         arrays = {
             name: context.getCachedDataArray(name, binary=True, compression=False)
-            for name in context.dataArrayCache.keys() if name not in exclude_arrays
+            for name in context.dataArrayCache
         }
         annotations = context.getAnnotations()
         return scene, arrays, annotations
@@ -465,14 +409,6 @@ class BaseVTKRenderWindow(AbstractVTK):
             serialize_all_data_arrays=self.serialize_all_data_arrays,
             debug=self._debug_serializer
         )
-
-    @staticmethod
-    def _rgb2hex(r, g, b):
-        int_type = (int, np.integer)
-        if isinstance(r, int_type) and isinstance(g, int_type) is isinstance(b, int_type):
-            return f"#{r:02x}{g:02x}{b:02x}"
-        else:
-            return f"#{int(255 * r):02x}{int(255 * g):02x}{int(255 * b):02x}"
 
 
 class VTKRenderWindow(BaseVTKRenderWindow):
@@ -503,13 +439,12 @@ class VTKRenderWindow(BaseVTKRenderWindow):
 
 class VTKRenderWindowSynchronized(BaseVTKRenderWindow, SyncHelpers):
     """
-    VTK panes allow rendering VTK objects.
-    Synchronize a vtkRenderWindow constructs on python side
-    with a custom bokeh model on javascript side
+    Synchronize a Python vtkRenderWindow with the scene rendered in vtk.js.
     """
 
     interactive_orientation_widget = param.Boolean(default=False, constant=True, doc="""
-    """)
+        Allow clicks on the orientation widget to align the camera with an axis.
+        Disabled by default because this can interfere with synchronization.""")
 
     @classmethod
     def applies(cls, object, **kwargs):
@@ -541,7 +476,6 @@ class VTKRenderWindowSynchronized(BaseVTKRenderWindow, SyncHelpers):
         if self._context is None:
             self._context = self._new_context()
         scene, arrays, annotations = self._serialize_ren_win(self.object, self._context)
-        self._context.checkForArraysToRelease()
         self.param.update(_scene=scene, _arrays=arrays, _annotations=annotations)
 
     def synchronize(self):
@@ -592,10 +526,7 @@ class VTKRenderWindowSynchronized(BaseVTKRenderWindow, SyncHelpers):
 class VTKVolume(AbstractVTK):
     """
     The `VTKVolume` pane renders 3d volumetric data defined on regular grids.
-    It may be constructed from a 3D NumPy array or a vtkVolume.
-
-    The pane provides a number of interactive control which can be set either
-    through callbacks from Python or Javascript callbacks.
+    It accepts a 3D NumPy array or vtkImageData.
 
     :Example:
 
@@ -608,33 +539,26 @@ class VTKVolume(AbstractVTK):
     """
 
     ambient = param.Number(default=0.2, step=1e-2, doc="""
-        Value to control the ambient lighting. It is the light an
-        object gives even in the absence of strong light. It is
-        constant in all directions.""")
+        Strength of the ambient light, independent of surface orientation.""")
 
     controller_expanded = param.Boolean(default=True, doc="""
-        If True the volume controller panel options is expanded in the view""")
+        Expand the volume controller to show its settings.""")
 
     colormap: str = param.Selector(
         default='erdc_rainbow_bright', objects=PRESET_CMAPS, doc="""
-        Name of the colormap used to transform pixel value in color.""")  # type: ignore[assignment]
+        Colormap used to map voxel values to colors.""")  # type: ignore[assignment]
 
     diffuse = param.Number(default=0.7, step=1e-2, doc="""
-        Value to control the diffuse Lighting. It relies on both the
-        light direction and the object surface normal.""")
+        Strength of diffuse reflection, which depends on the light direction and surface normal.""")
 
     display_volume = param.Boolean(default=True, doc="""
-        If set to True, the 3D representation of the volume is
-        displayed using ray casting.""")
+        Show the volume using ray casting.""")
 
     display_slices = param.Boolean(default=False, doc="""
-        If set to true, the orthgonal slices in the three (X, Y, Z)
-        directions are displayed. Position of each slice can be
-        controlled using slice_(i,j,k) parameters.""")
+        Show three orthogonal slices at slice_i, slice_j and slice_k.""")
 
     edge_gradient = param.Number(default=0.4, bounds=(0, 1), step=1e-2, doc="""
-        Parameter to adjust the opacity of the volume based on the
-        gradient between voxels.""")
+        Adjust opacity based on the gradient between voxels.""")
 
     interpolation: t.Literal['fast_linear', 'linear', 'nearest'] = param.Selector(
         default='fast_linear', objects=['fast_linear','linear','nearest'], doc="""
@@ -646,60 +570,48 @@ class VTKVolume(AbstractVTK):
         is slightly faster than full linear at the cost of no Z axis
         linear interpolation.""")  # type: ignore[assignment]
 
-    mapper = param.Dict(doc="Lookup Table in format {low, high, palette}")
+    mapper = param.Dict(doc="""
+        Lookup table reported by the volume controller, with low, high and palette keys.""")
 
     max_data_size = param.Number(default=(256 ** 3) * 2 / 1e6, doc="""
-        Maximum data size transfer allowed without subsampling""")
+        Maximum array size in MB before subsampling.""")
 
     nan_opacity = param.Number(default=1., bounds=(0., 1.), doc="""
-        Opacity applied to nan values in slices""")
+        Opacity of NaN values in slices.""")
 
     origin = param.Tuple(default=None, length=3, allow_None=True, doc="""
-        Origin of the volume in the scene coordinates.
-        If None, the origin is set to (0, 0, 0)""")
+        Volume origin in scene coordinates. For arrays, None uses half the
+        rendered dimensions. vtkImageData supplies its own origin.""")
 
     render_background = param.Color(default='#52576e', doc="""
-        Allows to specify the background color of the 3D rendering.
-        The value must be specified as an hexadecimal color string.""")
+        Background color of the 3D view as a hexadecimal string.""")
 
     rescale = param.Boolean(default=False, doc="""
-        If set to True the colormap is rescaled between min and max
-        value of the non-transparent pixel, otherwise  the full range
-        of the pixel values are used.""")
+        Scale the colormap to the range of nontransparent voxels instead of the full data range.""")
 
     shadow = param.Boolean(default=True, doc="""
-        If set to False, then the mapper for the volume will not
-        perform shading computations, it is the same as setting
-        ambient=1, diffuse=0, specular=0.""")
+        Apply lighting and shading to the volume.""")
 
     sampling = param.Number(default=0.4, bounds=(0, 1), step=1e-2, doc="""
-        Parameter to adjust the distance between samples used for
-        rendering. The lower the value is the more precise is the
-        representation but it is more computationally intensive.""")
+        Distance between ray samples. Lower values improve precision but take longer to render.""")
 
     spacing = param.Tuple(default=(1, 1, 1), length=3, doc="""
-        Distance between voxel in each direction""")
+        Distance between adjacent voxels along each axis.""")
 
     specular = param.Number(default=0.3, step=1e-2, doc="""
-        Value to control specular lighting. It is the light reflects
-        back toward the camera when hitting the object.""")
+        Strength of specular highlights.""")
 
     specular_power = param.Number(default=8., doc="""
-        Specular power refers to how much light is reflected in a
-        mirror like fashion, rather than scattered randomly in a
-        diffuse manner.""")
+        Higher values produce narrower specular highlights.""")
 
     slice_i = param.Integer(per_instance=True, doc="""
-        Integer parameter to control the position of the slice normal
-        to the X direction.""")
+        Index of the slice perpendicular to the X axis.""")
 
     slice_j = param.Integer(per_instance=True, doc="""
-        Integer parameter to control the position of the slice normal
-        to the Y direction.""")
+        Index of the slice perpendicular to the Y axis.""")
 
     slice_k = param.Integer(per_instance=True, doc="""
-        Integer parameter to control the position of the slice normal
-        to the Z direction.""")
+        Index of the slice perpendicular to the Z axis.""")
 
     _volume_data = param.Dict(default=None, allow_None=True, doc="""
         The subsampled volume, base64 encoded, with its dimensions,
@@ -719,7 +631,7 @@ class VTKVolume(AbstractVTK):
     @classmethod
     def applies(cls, object: t.Any) -> float | bool | None:
         if ((isinstance(object, np.ndarray) and object.ndim == 3) or
-            any([isinstance(object, k) for k in cls._serializers.keys()])):
+            isinstance(object, tuple(cls._serializers))):
             return True
         elif 'vtk' not in sys.modules and 'vtkmodules' not in sys.modules:
             return False
@@ -733,41 +645,31 @@ class VTKVolume(AbstractVTK):
         else:
             return self.object.GetDimensions()
 
+    def _rescale_slices(self, values, *, to_browser):
+        if self.object is None:
+            return values
+        for index, name in enumerate(_SLICE_PARAMS):
+            if name in values:
+                original = self._original_dimensions[index]
+                rendered = self._subsample_dimensions[index]
+                source, target = (original, rendered) if to_browser else (rendered, original)
+                values[name] = int(np.round(values[name] * target / source))
+        return values
+
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        props = super()._process_param_change(params)
-        if self.object is not None:
-            slice_params = {'slice_i':0, 'slice_j':1, 'slice_k':2}
-            for k, v in props.items():
-                sub_dim = self._subsample_dimensions
-                ori_dim = self._orginal_dimensions
-                if k in slice_params:
-                    index = slice_params[k]
-                    props[k] = int(np.round(v * sub_dim[index] / ori_dim[index]))
-        return props
+        return self._rescale_slices(super()._process_param_change(params), to_browser=True)
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
-        params = super()._process_property_change(props)
-        if self.object is not None:
-            slice_params = {'slice_i': 0, 'slice_j': 1, 'slice_k': 2}
-            for k, v in params.items():
-                sub_dim = self._subsample_dimensions
-                ori_dim = self._orginal_dimensions
-                if k in slice_params:
-                    index = slice_params[k]
-                    params[k] = int(np.round(v * ori_dim[index] / sub_dim[index]))
-        return params
+        return self._rescale_slices(super()._process_property_change(props), to_browser=False)
 
     def _update(self, ref: str | None = None, model: Model | None = None) -> None:
         volume_data = self._get_volume_data()
         if volume_data is not None:
-            self._orginal_dimensions = self._get_object_dimensions()
+            self._original_dimensions = self._get_object_dimensions()
             self._subsample_dimensions = volume_data['dims']
-            self.param.slice_i.bounds = (0, self._orginal_dimensions[0]-1)
-            self.slice_i = (self._orginal_dimensions[0]-1)//2
-            self.param.slice_j.bounds = (0, self._orginal_dimensions[1]-1)
-            self.slice_j = (self._orginal_dimensions[1]-1)//2
-            self.param.slice_k.bounds = (0, self._orginal_dimensions[2]-1)
-            self.slice_k = (self._orginal_dimensions[2]-1)//2
+            for name, size in zip(_SLICE_PARAMS, self._original_dimensions):
+                self.param[name].bounds = (0, size - 1)
+                setattr(self, name, (size - 1) // 2)
         self._volume_data = volume_data
 
     @classmethod
@@ -781,7 +683,7 @@ class VTKVolume(AbstractVTK):
 
     def _volume_from_array(self, sub_array):
         return dict(
-            buffer=base64encode(sub_array.ravel(order='F')),
+            buffer=base64.b64encode(sub_array.ravel(order='F')).decode('ascii'),
             dims=list(sub_array.shape),
             spacing=list(self._sub_spacing),
             origin=None if self.origin is None else list(self.origin),
@@ -822,7 +724,7 @@ class VTKVolume(AbstractVTK):
         max_shape = tuple(int(o_s / dim_ratio) for o_s in original_shape)
         downscale_factor = [max(o_s, m_s) / m_s for m_s, o_s in zip(max_shape, original_shape)]
 
-        if any([d_f > 1 for d_f in downscale_factor]):
+        if any(d_f > 1 for d_f in downscale_factor):
             try:
                 from scipy.ndimage import zoom
                 sub_array = zoom(array, zoom=[1 / d_f for d_f in downscale_factor], order=0, mode="nearest")
@@ -837,37 +739,9 @@ class VTKVolume(AbstractVTK):
         return sub_array
 
 
-def _vtkjs_source(obj: t.Any) -> tuple[str | None, str | None]:
-    """
-    Classifies a string as a local path or an http(s) URL pointing to
-    a .vtkjs file, returning a (path, url) tuple (at most one is set).
-
-    The extension is checked on the parsed path so that query strings
-    and fragments cannot be used to satisfy it. Strings that look like
-    URLs with any other scheme raise a ValueError.
-    """
-    if not isinstance(obj, str):
-        return None, None
-    # Existing files take precedence, which also covers Windows paths
-    # such as C:/x/a.vtkjs that urlparse reads as having scheme 'c'.
-    if isfile(obj):
-        return (obj, None) if obj.endswith('.vtkjs') else (None, None)
-    if '://' not in obj:
-        return (obj, None) if obj.endswith('.vtkjs') else (None, None)
-    parsed = urlparse(obj)
-    if parsed.scheme.lower() not in ('http', 'https'):
-        raise ValueError(
-            f'VTKJS only supports http and https URLs or local file paths, '
-            f'got URL with scheme {parsed.scheme!r}.'
-        )
-    if parsed.path.endswith('.vtkjs'):
-        return None, obj
-    return None, None
-
-
 class VTKJS(AbstractVTK):
     """
-    The VTKJS pane allow rendering a vtk scene stored in a vtkjs.
+    Render a .vtkjs scene from a local path, a binary stream or an HTTP(S) URL.
 
     :Example:
 
@@ -880,11 +754,8 @@ class VTKJS(AbstractVTK):
     """
 
     enable_keybindings = param.Boolean(default=False, doc="""
-        Activate/Deactivate keys binding.
-
-        Warning: These keybindings may not work as expected in a
-                 notebook context if they interact with already
-                 bound keys.""")
+        Enable vtk.js keyboard shortcuts while the pointer is over the pane.
+        Notebook shortcuts may take precedence.""")
 
     _data = param.Bytes(default=None, allow_None=True, doc="""
         The contents of the .vtkjs file, when it is not loaded from a URL.""")
@@ -894,7 +765,7 @@ class VTKJS(AbstractVTK):
 
     _esm = MODELS_PATH / "vtkjs.js"
 
-    _serializers: dict[type, t.Any] = {}
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object'})
 
     def __init__(self, object=None, **params):
         self._vtkjs = None
