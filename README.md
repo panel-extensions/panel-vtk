@@ -7,7 +7,7 @@
 
 Interactive 3D rendering of [VTK](https://vtk.org/) scenes, [PyVista](https://docs.pyvista.org/) plotters, `.vtkjs` files and volumetric data in [Panel](https://panel.holoviz.org/) apps and notebooks, powered by [vtk.js](https://kitware.github.io/vtk-js/).
 
-`panel-vtk` is the new home of the `VTK` and `VTKVolume` panes that used to ship with Panel itself.
+Use `VTK` to render a scene and `VTKVolume` to explore a 3D array. You can import both directly from `panel_vtk`.
 
 ## Features
 
@@ -20,7 +20,7 @@ Interactive 3D rendering of [VTK](https://vtk.org/) scenes, [PyVista](https://do
 
 ## Installation
 
-Install it via `pip`:
+Use Python 3.12 or later and Panel 1.11 or later:
 
 ```bash
 pip install panel-vtk
@@ -32,7 +32,9 @@ To render VTK objects or PyVista plotters you also need `vtk` (and optionally `p
 pip install "panel-vtk[pyvista]"
 ```
 
-`VTKVolume` renders NumPy arrays without `vtk`, and `.vtkjs` files need neither.
+You can render NumPy arrays and load `.vtkjs` files without installing `vtk` or `pyvista`.
+
+Panel servers and the Panel Jupyter server extension serve vtk.js from the installed package. Other notebooks and HTML exports load the bundle from the HoloViz CDN for releases and embed it for development builds. To export a self-contained volume, use `volume.save("volume.html", resources="inline")`.
 
 ## Usage
 
@@ -73,14 +75,18 @@ volume.servable()
 ### Load a `.vtkjs` file
 
 ```python
+import panel as pn
+
 from panel_vtk import VTK
 
-VTK("https://raw.githubusercontent.com/Kitware/vtk-js/master/Data/StanfordDragon.vtkjs", height=400, sizing_mode="stretch_width")
+pn.extension()
+
+VTK("https://raw.githubusercontent.com/Kitware/vtk-js/master/Data/StanfordDragon.vtkjs", height=400, sizing_mode="stretch_width").servable()
 ```
 
-Put the code in a file `app.py` and serve it with `panel serve app.py`, or run it in a notebook.
+Run any of these examples in a notebook or save one as `app.py` and run `panel serve app.py`. The browser fetches remote `.vtkjs` URLs even when the bundle is inline. For offline use, pass a local `.vtkjs` path or a binary stream to `VTKJS`.
 
-The [reference notebooks](examples/reference) document every parameter of the `VTK`, `VTKJS` and `VTKVolume` panes and the [gallery](examples/gallery) contains complete apps.
+The [reference notebooks](examples/reference) show how to configure the `VTK`, `VTKJS` and `VTKVolume` panes and the [gallery](examples/gallery) contains complete apps.
 
 ## Migrating from `pn.pane.VTK`
 
@@ -97,19 +103,20 @@ from panel_vtk import VTK, VTKVolume
 VTK(...), VTKVolume(...)
 ```
 
-`pn.extension("vtk")` is no longer needed, vtk.js is bundled with the panes and loaded on demand. Two things changed for JavaScript callbacks (`jslink`, `jscallback`, `js_on_click`) that target a VTK pane:
+`pn.extension("vtk")` is optional when you import the panes directly. For JavaScript callbacks (`jslink`, `jscallback`, `js_on_click`) that target a VTK pane:
 
 - Parameters such as `camera` or `orientation_widget` live on the model's `data`, i.e. `target.data.camera` instead of `target.camera`.
 - `target.renderer_el` (the vtk.js render window) and `target.getActors()` are still available on the model.
 
 ## Development
 
-The frontend lives in `src/panel_vtk/models` and is bundled together with vtk.js using `panel compile`. With [pixi](https://pixi.sh):
+The frontend lives in `src/panel_vtk/models` and is bundled together with vtk.js using Panel’s compiler. With [pixi](https://pixi.sh):
 
 ```bash
 pixi run postinstall  # editable install
 pixi run compile      # build src/panel_vtk/dist/panel-vtk.bundle.js
 pixi run test         # unit tests
+pixi run -e test-examples test-examples  # gallery and reference notebooks
 pixi run -e test-ui test-ui  # Playwright UI tests
 ```
 
