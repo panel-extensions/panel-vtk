@@ -27,6 +27,17 @@ class VTKJSView extends VTKBaseView {
     })
   }
 
+  teardown() {
+    this._on_ready?.cancel()
+    this._ready_subscription?.unsubscribe()
+    // HttpSceneLoader also writes the most recently loaded scene to global.
+    if (this._scene && globalThis.global.scene === this._scene) {
+      delete globalThis.global.scene
+    }
+    this._scene = null
+    super.teardown()
+  }
+
   plot() {
     const {_data: data, _data_url: data_url} = this.model
     if (data == null && data_url == null) {
@@ -47,25 +58,24 @@ class VTKJSView extends VTKBaseView {
       const dataAccessHelper = DataAccessHelper.get("zip", {
         zipContent,
         callback: () => {
+          if (renwin !== this._vtk_renwin) {
+            return
+          }
           const sceneImporter = vtkHttpSceneLoader.newInstance({
             renderer: renwin.getRenderer(),
             dataAccessHelper,
           })
-          const on_ready = macro.debounce(() => {
-            setTimeout(() => {
-              if (renwin !== this._vtk_renwin) {
-                return
-              }
-              if (this._axes == null && this.model.axes) {
-                this._set_axes()
-              }
-              this._set_camera_state()
-              this._get_camera_state()
-              this._vtk_render()
-            }, 100)
-          }, 100)
+          this._scene = sceneImporter.getScene()
+          this._on_ready = macro.debounce(() => {
+            if (this._axes == null && this.model.axes) {
+              this._set_axes()
+            }
+            this._set_camera_state()
+            this._get_camera_state()
+            this._vtk_render()
+          }, 200)
+          this._ready_subscription = sceneImporter.onReady(this._on_ready)
           sceneImporter.setUrl("index.json")
-          sceneImporter.onReady(on_ready)
         },
       })
     })
