@@ -2,6 +2,7 @@ import base64
 import gc
 import os
 import sys
+import threading
 from io import BytesIO
 from unittest import mock
 
@@ -317,6 +318,22 @@ def test_vtk_serialize_on_instantiation(document, comm, tmp_path):
     imported_pane = VTK.import_scene(filename=exported_file,
                                      synchronizable=False)
     assert isinstance(imported_pane, VTKRenderWindow)
+
+
+@vtk_available
+@pytest.mark.skipif(sys.platform != 'linux', reason="Cocoa windows only render on the main thread, WGL is untested")
+def test_vtk_synchronize_from_other_thread(document, comm):
+    # Server callbacks may run on a worker thread after the first render
+    # happened on the event loop thread.
+    pane = VTK(make_render_window())
+    model = pane.get_root(document, comm=comm)
+    scene = model.data._scene
+    thread = threading.Thread(target=pane.synchronize)
+    thread.start()
+    thread.join()
+    assert model.data._scene is not scene
+    pane.synchronize()
+    pane._cleanup(model)
 
 
 @vtk_available
