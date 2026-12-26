@@ -21,6 +21,7 @@ except Exception:
     pv = None  # type: ignore
 
 from bokeh.models import ColorBar, LinearColorMapper
+from panel.io import location
 from panel.layout import Row
 from panel.models import ReactiveESM
 from panel.pane import PaneBase
@@ -127,6 +128,14 @@ def make_image_data():
             for x in range(dims[0]):
                 image_data.SetScalarComponentFromDouble(x, y, z, 0, np.random.rand())
     return image_data
+
+
+@pytest.mark.skipif(not hasattr(location, "_unsyncable_params"), reason="Requires Panel's URL sync restrictions")
+@pytest.mark.parametrize("factory", [VTKJS, VTK])
+def test_vtkjs_object_cannot_sync_with_url(factory):
+    pane = factory("https://example.com/scene.vtkjs")
+    with pytest.raises(ValueError, match="Cannot sync.*'object'"):
+        location.Location().sync(pane, ["object"])
 
 
 def test_get_vtkjs_pane_type_from_url():

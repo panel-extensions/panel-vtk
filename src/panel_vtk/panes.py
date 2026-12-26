@@ -871,7 +871,7 @@ class VTKJS(AbstractVTK):
 
     _esm = MODELS_PATH / "vtkjs.js"
 
-    _serializers: dict[type, t.Any] = {}
+    _location_unsyncable_params: t.ClassVar[frozenset[str]] = frozenset({'object'})
 
     def __init__(self, object=None, **params):
         self._vtkjs = None
