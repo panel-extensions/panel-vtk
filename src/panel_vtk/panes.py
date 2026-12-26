@@ -4,9 +4,7 @@ Panes that render VTK render windows, vtk.js scenes and volumes with vtk.js.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
-import os
 import sys
 import typing as t
 import zipfile
@@ -19,15 +17,14 @@ import numpy as np
 import param
 from bokeh.models import LinearColorMapper
 from bokeh.util.serialization import make_globally_unique_id
-from panel.config import config
 from panel.custom import JSComponent
-from panel.io.state import state
 from panel.pane.base import Pane
 from panel.pane.plot import Bokeh
 from panel.param import ParamMethod
-from panel.util import classproperty, isfile
+from panel.util import isfile
 
 from .__version import __version__
+from ._bundle import Assets, BundledComponent
 from .enums import PRESET_CMAPS
 
 if t.TYPE_CHECKING:
@@ -42,6 +39,7 @@ VTK_JS_VERSION = "30.1.0"
 BASE_PATH = Path(__file__).parent
 DIST_PATH = BASE_PATH / "dist"
 MODELS_PATH = BASE_PATH / "models"
+ASSETS = Assets("panel-vtk", DIST_PATH, __version__)
 
 base64encode = lambda x: base64.b64encode(x).decode('utf-8')
 
@@ -72,7 +70,7 @@ def _serialize_color_mapper(cmapper: t.Any) -> dict[str, t.Any]:
     }
 
 
-class AbstractVTK(JSComponent, Pane):
+class AbstractVTK(BundledComponent, JSComponent, Pane):
     """
     Baseclass for the panes rendering a vtk.js scene.
     """
@@ -113,7 +111,8 @@ class AbstractVTK(JSComponent, Pane):
         If True the orientation widget is clickable and allows to rotate
         the scene in one of the orthographic projections.""")
 
-    _bundle = DIST_PATH / "panel-vtk.bundle.js"
+    _assets = ASSETS
+    _bundle = ASSETS.bundle
 
     _esm_shared = {"vtk_base": MODELS_PATH / "vtk_base.js"}
 
@@ -129,28 +128,6 @@ class AbstractVTK(JSComponent, Pane):
 
     __abstract = True
 
-    @classmethod
-    def _esm_path(cls, compiled: bool | t.Literal['compiling'] = True) -> os.PathLike | None:
-        # The sources import shared modules and vtk.js subpaths, which only
-        # resolve once bundled, so the compiled bundle is always used.
-        return super()._esm_path(compiled or True)
-
-    @classmethod
-    def _render_esm(cls, compiled: bool | t.Literal['compiling'] = True, server: bool = False):
-        esm_path = cls._esm_path(compiled=compiled)
-        if compiled != 'compiling' and server:
-            esm = ('' if state.rel_path else './') + cls._component_resource_path(esm_path, compiled)
-            if config.autoreload:
-                esm_hash = hashlib.sha256(str(esm_path.stat().st_mtime).encode('utf-8')).hexdigest()
-            else:
-                esm_hash = hashlib.md5(__version__.encode('utf-8')).hexdigest()
-            return f'{esm}?{esm_hash}'
-        return esm_path.read_text(encoding='utf-8')
-
-    @classproperty
-    def _bundle_path(cls) -> os.PathLike | None:
-        return cls._bundle
-
     @property
     def _synced_params(self) -> list[str]:
         # Private parameters carry the serialized scene to the frontend, so
@@ -161,7 +138,7 @@ class AbstractVTK(JSComponent, Pane):
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
         for cls in type(self).__mro__:
-            if cls.__module__.startswith('panel_vtk.') and issubclass(cls, AbstractVTK):
+            if cls.__module__ == __name__ and issubclass(cls, AbstractVTK):
                 props['class_name'] = cls.__name__
                 break
         sizing_mode = props.get('sizing_mode') or self.sizing_mode
