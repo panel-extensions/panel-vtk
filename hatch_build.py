@@ -12,8 +12,7 @@ GREEN, RED, RESET = "\033[0;32m", "\033[0;31m", "\033[0m"
 
 
 def compile_bundle():
-    from panel.io.compile import compile_components
-    from panel.io.compile import find_module_bundles
+    from panel.io.compile import compile_components, find_module_bundles
 
     print(f"{GREEN}[PANEL-VTK]{RESET} Compile panel-vtk bundle", flush=True)
 
@@ -54,3 +53,7 @@ class BuildHook(BuildHookInterface):
             return
 
         compile_bundle()
+
+
+if __name__ == "__main__":
+    compile_bundle()

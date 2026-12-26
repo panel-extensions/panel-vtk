@@ -6,6 +6,7 @@ import textwrap
 import zipfile
 
 import numpy as np
+import panel as pn
 import pytest
 from panel.tests.util import run_panel_serve, serve_component, wait_for_port, wait_until
 
@@ -87,13 +88,33 @@ def test_vtkvolume_renders_and_syncs_camera(page):
     wait_until(lambda: list(pane.camera["position"]) != position, page)
 
 
+def test_remove_volume_releases_webgl(page):
+    pane = VTKVolume(np.random.rand(16, 16, 16), orientation_widget=True)
+    remove = pn.widgets.Button(label="Remove")
+    layout = pn.Column(remove, pane)
+    remove.on_click(lambda event: layout.pop(1))
+    serve_component(page, layout)
+
+    canvas = expect_rendered(page)
+    canvas.evaluate("""canvas => {
+        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl')
+        window.contextLost = () => gl.isContextLost()
+    }""")
+    assert not page.evaluate("window.contextLost()")
+    page.get_by_role("button", name="Remove").click()
+    expect(canvas).not_to_be_attached()
+    page.wait_for_function("window.contextLost()", timeout=5000)
+
+
 def test_vtkvolume_slices_follow_python(page):
     pane = VTKVolume(np.random.rand(20, 20, 20), width=400, height=400, display_volume=False, display_slices=True)
-    serve_component(page, pane)
+    first = pn.widgets.Button(label="First slice")
+    first.on_click(lambda event: pane.param.update(slice_k=0))
+    serve_component(page, pn.Column(first, pane))
 
     canvas = expect_rendered(page)
     before = canvas.screenshot()
-    pane.slice_k = 0
+    page.get_by_role("button", name="First slice").click()
     wait_until(lambda: canvas.screenshot() != before, page)
 
 
@@ -111,12 +132,14 @@ def test_vtkjs_file_renders_and_syncs_camera(page, vtkjs_file):
 
 def test_vtkjs_camera_set_from_python(page, vtkjs_file):
     pane = VTK(str(vtkjs_file), width=400, height=400)
-    serve_component(page, pane)
+    zoom = pn.widgets.Button(label="Zoom")
+    zoom.on_click(lambda event: pane.param.update(camera={**pane.camera, "viewAngle": 10}))
+    serve_component(page, pn.Column(zoom, pane))
 
     canvas = expect_rendered(page)
     wait_until(lambda: pane.camera is not None, page)
     before = canvas.screenshot()
-    pane.camera = {**pane.camera, "viewAngle": 10}
+    page.get_by_role("button", name="Zoom").click()
     wait_until(lambda: canvas.screenshot() != before, page)
 
 
@@ -138,7 +161,7 @@ def recolor(event):
     cube.prop.color = "blue"
     pane.synchronize()
 
-button = pn.widgets.Button(name="Recolor")
+button = pn.widgets.Button(label="Recolor")
 button.on_click(recolor)
 
 pn.Column(pane, camera, button).servable()

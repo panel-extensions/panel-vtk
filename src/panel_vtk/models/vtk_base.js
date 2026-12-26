@@ -24,7 +24,7 @@ import vtkInteractiveOrientationWidget from "@kitware/vtk.js/Widgets/Widgets3D/I
 
 export {macro}
 
-export const ARRAY_TYPES = {
+const ARRAY_TYPES = {
   uint8: Uint8Array,
   int8: Int8Array,
   uint16: Uint16Array,
@@ -65,7 +65,7 @@ const CAMERA_IGNORED = [
   "flattenedDepIds", "managedInstanceId", "directionOfProjection",
 ]
 
-export function applyStyle(el, style) {
+function applyStyle(el, style) {
   for (const key of Object.keys(style)) {
     el.style[key] = style[key]
   }
@@ -84,24 +84,16 @@ function valToHex(val) {
   return hex.length == 2 ? hex : `0${hex}`
 }
 
-export function rgbToHex(r, g, b) {
+function rgbToHex(r, g, b) {
   return `#${valToHex(r)}${valToHex(g)}${valToHex(b)}`
 }
 
-export function linspace(start, end, num) {
+function linspace(start, end, num) {
   if (num <= 1) {
     return [start]
   }
   const step = (end - start) / (num - 1)
   return Array.from({length: num}, (_, i) => start + step * i)
-}
-
-export function debounce(fn, wait) {
-  let timeout = null
-  return (...args) => {
-    clearTimeout(timeout)
-    timeout = setTimeout(() => fn(...args), wait)
-  }
 }
 
 export function vtkLutToMapper(vtk_lut) {
@@ -454,9 +446,7 @@ function panelFullScreenRenderWindowSynchronized(publicAPI, model) {
 
   publicAPI.getRenderer = () => model.renderWindow.getRenderers()[0]
 
-  // Properly release GL context
   publicAPI.delete = macro.chain(
-    publicAPI.setContainer,
     model.openGLRenderWindow.delete,
     publicAPI.delete,
   )
@@ -564,8 +554,6 @@ export class VTKBaseView {
     this.root.appendChild(this._vtk_container)
     this.init_vtk_renwin()
     this._init_annotations_container()
-    // update camera model state only at the end of the interaction
-    // with the scene (avoid bouncing events and large amount of events)
     this._vtk_renwin.getInteractor().onEndAnimation(() => this._get_camera_state())
     this._remove_default_key_binding()
     this._bind_key_events()
@@ -623,8 +611,16 @@ export class VTKBaseView {
       this._widgetManager.delete()
       this._widgetManager = null
     }
-    this._vtk_renwin.getInteractor().delete()
+    const interactor = this._vtk_renwin.getInteractor()
+    const gl = interactor.getView().getContext()
+    interactor.delete()
     this._vtk_renwin.delete()
+    // vtk.js detaches the canvas but leaves the context alive until GC.
+    gl?.getExtension("WEBGL_lose_context")?.loseContext()
+    if (this.view.model.renderer_el === this._vtk_renwin) {
+      delete this.view.model.renderer_el
+      delete this.view.model.getActors
+    }
     this._vtk_renwin = null
   }
 
@@ -945,7 +941,7 @@ export class VTKBaseView {
   }
 
   _unsubscribe_camera_cb() {
-    this._camera_callbacks.splice(0, this._camera_callbacks.length).map((cb) => cb.unsubscribe())
+    this._camera_callbacks.splice(0).forEach((cb) => cb.unsubscribe())
   }
 
   _vtk_render() {

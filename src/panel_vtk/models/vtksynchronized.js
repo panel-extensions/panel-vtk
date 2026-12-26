@@ -3,7 +3,7 @@ import vtkActor from "@kitware/vtk.js/Rendering/Core/Actor"
 import vtkMapper from "@kitware/vtk.js/Rendering/Core/Mapper"
 import vtkSynchronizableRenderWindow from "@kitware/vtk.js/Rendering/Misc/SynchronizableRenderWindow"
 
-import {FullScreenRenderWindowSynchronized, VTKBaseView, debounce} from "./vtk_base.js"
+import {FullScreenRenderWindowSynchronized, VTKBaseView, macro} from "./vtk_base.js"
 
 let CONTEXT_COUNTER = 0
 
@@ -13,14 +13,16 @@ class VTKSynchronizedView extends VTKBaseView {
     this._renderable = false
     // Each view owns a synchronizer context, the instances it creates
     // can only be attached to a single render window.
-    this._synchronizer_context = vtkSynchronizableRenderWindow.getSynchronizerContext(
-      `panel-vtk-${CONTEXT_COUNTER++}`,
-    )
+    const name = `panel-vtk-${CONTEXT_COUNTER++}`
+    this._synchronizer_context = vtkSynchronizableRenderWindow.getSynchronizerContext(name)
+    this.model.on("remove", () => vtkSynchronizableRenderWindow.clearSynchronizerContext(name))
   }
 
   connect_signals() {
     super.connect_signals()
-    this.model.on(["_arrays", "_scene"], debounce(() => this.rebuild(), 20))
+    const rebuild = macro.debounce(() => this.rebuild(), 20)
+    this.model.on(["_arrays", "_scene"], rebuild)
+    this.model.on("remove", rebuild.cancel)
     this.model.on("_one_time_reset", () => {
       if (this._vtk_renwin != null) {
         this._vtk_renwin.getRenderWindow().clearOneTimeUpdaters()
